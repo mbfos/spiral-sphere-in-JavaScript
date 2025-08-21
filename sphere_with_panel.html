@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sphere spiral — smooth with XYZ spin</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: #000;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial;
+  }
+  #wrap { position: fixed; inset: 0; }
+  canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+    background: #000;
+  }
+  .panel {
+    position: absolute; top: 12px; right: 12px;
+    width: 300px; max-width: calc(100vw - 24px);
+    background: rgba(18,18,20,0.88);
+    border: 1px solid #222;
+    border-radius: 12px;
+    padding: 12px;
+    color: #e7e7e7;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 8px 30px rgba(0,0,0,.45);
+  }
+  .panel h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 1fr 100px; gap: 8px; align-items: center; margin: 8px 0; }
+  label { font-size: 12px; color: #cfcfcf; }
+  input[type="range"], input[type="color"] { width: 100%; }
+  .badge { font: 11px/1.6 system-ui; color: #bbb; }
+  .small { font-size: 11px; color: #a6a6a6; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="canvas"></canvas>
+
+  <form class="panel" id="controls">
+    <h2>Spin and quality</h2>
+
+    <!-- Angular speeds in radians per second (0..1) -->
+    <div class="row">
+      <label for="spinX">Spin X (rad/s) <span class="badge" id="vx"></span></label>
+      <input id="spinX" type="range" min="0" max="1" step="0.001" value="0.000" />
+    </div>
+    <div class="row">
+      <label for="spinY">Spin Y (rad/s) <span class="badge" id="vy"></span></label>
+      <input id="spinY" type="range" min="0" max="1" step="0.001" value="0.000" />
+    </div>
+    <div class="row">
+      <label for="spinZ">Spin Z (rad/s) <span class="badge" id="vz"></span></label>
+      <input id="spinZ" type="range" min="0" max="1" step="0.001" value="0.000" />
+    </div>
+
+    <div class="row">
+      <label for="detail">Detail (smoother) <span class="badge" id="qv"></span></label>
+      <input id="detail" type="range" min="1" max="5" step="0.1" value="2.0" />
+    </div>
+    <div class="row">
+      <label for="thick">Line width <span class="badge" id="lw"></span></label>
+      <input id="thick" type="range" min="0.5" max="3" step="0.05" value="1.2" />
+    </div>
+    <div class="row">
+      <label for="colour">Colour</label>
+      <input id="colour" type="color" value="#e6f0ff" />
+    </div>
+
+    <div class="small">Tip: set only one axis to a non-zero value to spin about that axis.</div>
+  </form>
+</div>
+
+<script>
+(function () {
+  // Canvas at device-pixel resolution for crisp rendering
+  const cvs = document.getElementById('canvas');
+  const ctx = cvs.getContext('2d', { alpha: false });
+
+  function resizeCanvas() {
+    const cssW = window.innerWidth;
+    const cssH = window.innerHeight;
+    const dpr  = window.devicePixelRatio || 1;
+
+    cvs.style.width = cssW + 'px';
+    cvs.style.height = cssH + 'px';
+    cvs.width  = Math.round(cssW * dpr);
+    cvs.height = Math.round(cssH * dpr);
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas, { passive: true });
+
+  // Geometry and projection
+  const PI = Math.PI;
+  const radius    = 10;
+  const focal     = 60;
+  const baseScale = 7;
+
+  // Parametric sweep rates for the spiral on the sphere
+  const thetaRate = PI / 2;
+  const phiRate   = PI / 50;
+
+  // Curve parameter range
+  const T0 = 0;
+  const T1 = 50;
+
+  // Initial tilt
+  const baseTiltX = PI / 6;
+  const baseTiltY = PI / 6;
+
+  // UI elements
+  const ui = {
+    spinX:  document.getElementById('spinX'),
+    spinY:  document.getElementById('spinY'),
+    spinZ:  document.getElementById('spinZ'),
+    detail: document.getElementById('detail'),
+    thick:  document.getElementById('thick'),
+    colour: document.getElementById('colour'),
+  };
+  const out = {
+    vx: document.getElementById('vx'),
+    vy: document.getElementById('vy'),
+    vz: document.getElementById('vz'),
+    qv: document.getElementById('qv'),
+    lw: document.getElementById('lw'),
+  };
+
+  function fmt(n, dp = 3) { return Number(n).toFixed(dp); }
+  function syncBadges() {
+    out.vx.textContent = fmt(ui.spinX.value);
+    out.vy.textContent = fmt(ui.spinY.value);
+    out.vz.textContent = fmt(ui.spinZ.value);
+    out.qv.textContent = Number(ui.detail.value).toFixed(1) + '×';
+    out.lw.textContent = Number(ui.thick.value).toFixed(2) + ' px';
+  }
+  document.getElementById('controls').addEventListener('input', syncBadges);
+  syncBadges();
+
+  function clear(w, h) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  let t0 = performance.now();
+
+  function frame(now) {
+    const t = (now - t0) / 1000;
+
+    const W = cvs.clientWidth;
+    const H = cvs.clientHeight;
+    const CX = W / 2;
+    const CY = H / 2;
+
+    // Scale relative to a nominal 256×176 reference, preserving aspect
+    const scale = Math.min(W / 256, H / 176);
+    const S = baseScale * scale;
+
+    // Spin speeds (rad/s), limited by sliders to 0..1
+    const spinX = Number(ui.spinX.value);
+    const spinY = Number(ui.spinY.value);
+    const spinZ = Number(ui.spinZ.value);
+
+    // Current orientation
+    const angX = baseTiltX + t * spinX;
+    const angY = baseTiltY + t * spinY;
+    const angZ = t * spinZ;
+
+    // Rotation terms
+    const cX = Math.cos(angX), sX = Math.sin(angX);
+    const cY = Math.cos(angY), sY = Math.sin(angY);
+    const cZ = Math.cos(angZ), sZ = Math.sin(angZ);
+
+    // Detail factor controls step size along the curve
+    const detail = Number(ui.detail.value);   // 1..5
+    const DT = 0.05 / detail;
+
+    // Fixed angle increments for the parametric sweep
+    const dTheta = thetaRate * DT;
+    const dPhi   = phiRate   * DT;
+    const cDT = Math.cos(dTheta), sDT = Math.sin(dTheta);
+    const cDP = Math.cos(dPhi),   sDP = Math.sin(dPhi);
+
+    // Start angles for the sweep
+    let cTh = Math.cos(thetaRate * T0), sTh = Math.sin(thetaRate * T0);
+    let cPh = Math.cos(phiRate   * T0), sPh = Math.sin(phiRate   * T0);
+
+    // Drawing style
+    ctx.lineWidth   = Number(ui.thick.value);
+    ctx.strokeStyle = ui.colour.value;
+    ctx.shadowColor = ui.colour.value;
+    ctx.shadowBlur  = 6;
+
+    clear(W, H);
+    ctx.beginPath();
+
+    let first = true;
+
+    // Trace the spherical spiral using incremental trig updates
+    for (let u = T0; u <= T1 + 1e-9; u += DT) {
+      // Model point on the sphere
+      const X = radius * cTh * sPh;
+      const Y = radius * sTh * sPh;
+      const Z = radius * cPh;
+
+      // Rotate about X, then Y, then Z
+      const X1 = X;
+      const Y1 = Y * cX - Z * sX;
+      const Z1 = Y * sX + Z * cX;
+
+      const X2 = X1 * cY + Z1 * sY;
+      const Y2 = Y1;
+      const Z2 = -X1 * sY + Z1 * cY;
+
+      const XR = X2 * cZ - Y2 * sZ;
+      const YR = X2 * sZ + Y2 * cZ;
+      const ZR = Z2;
+
+      // Perspective projection
+      const Q  = focal / (focal + ZR);
+      const Xp = CX + S * Q * XR;
+      const Yp = CY - S * Q * YR;
+
+      if (first) {
+        ctx.moveTo(Xp, Yp);
+        first = false;
+      } else {
+        ctx.lineTo(Xp, Yp);
+      }
+
+      // Increment angles using recurrences
+      const sTh_next = sTh * cDT + cTh * sDT;
+      const cTh_next = cTh * cDT - sTh * sDT;
+      const sPh_next = sPh * cDP + cPh * sDP;
+      const cPh_next = cPh * cDP - sPh * sDP;
+
+      sTh = sTh_next; cTh = cTh_next;
+      sPh = sPh_next; cPh = cPh_next;
+    }
+
+    ctx.stroke();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
